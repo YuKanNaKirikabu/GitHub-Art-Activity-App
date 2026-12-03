@@ -82,15 +82,17 @@ async function refreshPresets(selectedName="") {
  return data.presets||{};
 }
 function result(msg,kind=""){const el=$("#result");el.textContent=msg;el.className="result "+kind}
+let dialogPending=false;
 function confirmAction(title,message,action){
  const dialog=$("#actionDialog");
- if(dialog.open)return Promise.resolve(false);
+ if(dialog.open||dialogPending)return Promise.resolve(false);
+ dialogPending=true;
  $("#actionTitle").textContent=title;
  $("#actionMessage").textContent=message;
  $("#actionConfirm").textContent=action;
  dialog.returnValue="";
  return new Promise(resolve=>{
-  dialog.addEventListener("close",()=>resolve(dialog.returnValue==="confirm"),{once:true});
+  dialog.addEventListener("close",()=>{dialogPending=false;resolve(dialog.returnValue==="confirm")},{once:true});
   dialog.showModal();
  });
 }
@@ -114,11 +116,11 @@ $("#publish").addEventListener("click",async()=>{
  if(!dates.length){result("Сначала закрась хотя бы один день.","error");return}
  if(!Number.isInteger(count)||count<1||total>40000){result("Нужно от 1 до 40 000 коммитов на весь рисунок.","error");return}
  const repo=targetRepo;
- if(!await confirmAction("Перезаписать рисунок?",`Репозиторий: ${repo}\nНовая история заменит прошлый рисунок: ${total.toLocaleString("ru-RU")} коммитов за ${dates.length} дней. Сам репозиторий не удаляется.`,"Перезаписать"))return;
+ if(!await confirmAction("Перезаписать рисунок?",`Репозиторий: ${repo}\nСтарый репозиторий рисунка будет удалён вместе с его ветками, настройками и данными GitHub. Затем приложение создаст чистый приватный репозиторий и запишет ${total.toLocaleString("ru-RU")} коммитов за ${dates.length} дней.`,"Удалить и записать"))return;
  if(publishing||targetRepo!==repo)return;
- publishing=true;$("#publish").disabled=true;result("Готовлю новый рисунок и проверяю рабочую ветку…");
+ publishing=true;$("#publish").disabled=true;result("Готовлю новый рисунок и проверяю, что старый репозиторий можно безопасно заменить…");
  try{
-  const d=await api("/api/publish",{commitsPerDay:count,dates,confirmRepo:repo});
+  const d=await api("/api/publish-reset",{commitsPerDay:count,dates,confirmRepo:repo,confirmReset:true});
   result(`${d.message}\nРепозиторий: ${d.repo}`,"success");
  }catch(e){result(e.message,"error")}
  finally{publishing=false;$("#publish").disabled=!targetRepo}

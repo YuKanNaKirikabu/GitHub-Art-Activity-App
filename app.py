@@ -139,18 +139,15 @@ def require_art_repo(repo, user):
         raise AppError("Нет права записи в рабочий репозиторий.")
 
 
-def open_art_repo(user):
-    login = user["login"]
-    status, repo = github_request("GET", repo_api_path(login))
-    if status == 404:
-        status, repo = github_request("POST", "/user/repos", {
-            "name": REPO_NAME,
-            "description": "Generated contribution-calendar artwork",
-            "private": True,
-            "auto_init": False,
-        })
-    if status not in (200, 201):
-        raise AppError("GitHub не подтвердил рабочий репозиторий.")
+def create_art_repo(user):
+    status, repo = github_request("POST", "/user/repos", {
+        "name": REPO_NAME,
+        "description": "Generated contribution-calendar artwork",
+        "private": True,
+        "auto_init": False,
+    })
+    if status != 201:
+        raise AppError("GitHub не подтвердил создание нового репозитория рисунка.")
     require_art_repo(repo, user)
     return repo
 
@@ -318,23 +315,66 @@ def publish(payload):
         user = github_user()
         login = user["login"]
         target = f"{login}/{REPO_NAME}"
-        if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login) or payload.get("confirmRepo") != target:
-            raise AppError("Подтверди имя рабочего репозитория в интерфейсе.")
-        repo = open_art_repo(user)
-        branch = repo.get("default_branch") or "main"
+        if (not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login)
+                or payload.get("confirmRepo") != target or payload.get("confirmReset") is not True):
+            raise AppError("Подтверди удаление рабочего репозитория в интерфейсе. Если окно старое, обнови страницу.")
+        path = repo_api_path(login)
+        status, old_repo = github_request("GET", path)
+        if status not in (200, 404):
+            raise AppError("Не удалось проверить рабочий репозиторий.")
+        branch = "main"
         url = repo_url(login)
         ref = f"refs/heads/{branch}"
-        # Files and logs from the legacy work-repo folder are left alone.
+        if status == 200:
+            require_art_repo(old_repo, user)
+            if (not old_repo.get("id") or not old_repo.get("permissions", {}).get("admin")
+                    or old_repo.get("has_pages") or old_repo.get("forks_count")
+                    or old_repo.get("open_issues_count")):
+                raise AppError("Репозиторий не прошёл проверку удаления. Ничего не изменено.")
         with tempfile.TemporaryDirectory(prefix="github-art-") as work:
             run_git(["init", "--quiet", "--template="], work)
-            before = inspect_art_history(work, url, branch)
+            old_branch = old_repo.get("default_branch") or "main"
+            before = inspect_art_history(work, url, old_branch) if status == 200 else None
             fast_import_art(work, branch, name, email, dates, count)
-            # Push only the checked branch and only if nobody else changed it.
-            # An empty expected value means the branch must not exist yet.
-            run_git(["push", f"--force-with-lease={ref}:{before}", "--", url, f"{ref}:{ref}"],
-                    work, timeout=120)
+            tip = run_git(["rev-parse", ref], work).stdout.strip()
+
+            if status == 200:
+                current_status, current_repo = github_request("GET", path)
+                if (current_status != 200 or current_repo.get("id") != old_repo["id"]
+                        or current_repo.get("default_branch") != old_repo.get("default_branch")
+                        or current_repo.get("has_pages") or current_repo.get("forks_count")
+                        or current_repo.get("open_issues_count")):
+                    raise AppError("Рабочий репозиторий изменился во время подготовки. Ничего не удалено.")
+                require_art_repo(current_repo, user)
+                expected = [f"{before}\trefs/heads/{old_branch}"] if before else []
+                current_refs = run_git(["ls-remote", "--refs", "--", url], work).stdout.splitlines()
+                if current_refs != expected or not current_repo.get("permissions", {}).get("admin"):
+                    raise AppError("Доступ или ветки изменились во время подготовки. Ничего не удалено.")
+                deleted, _ = github_request("DELETE", path)
+                if deleted != 204:
+                    raise AppError("GitHub не подтвердил удаление. Новая запись не начата.")
+
+            try:
+                repo = create_art_repo(user)
+            except AppError as exc:
+                if status == 200:
+                    raise AppError(f"Старый репозиторий удалён, но новый не создан. Проверь GitHub и повтори публикацию. {exc}") from exc
+                raise
+            if not repo.get("id") or repo["id"] == old_repo.get("id"):
+                raise AppError("GitHub не подтвердил новый репозиторий. Записи не было.")
+            new_ref = f"refs/heads/{repo.get('default_branch') or branch}"
+            try:
+                run_git(["check-ref-format", new_ref], work)
+                if run_git(["ls-remote", "--refs", "--", url], work).stdout.splitlines():
+                    raise AppError("В новом репозитории неожиданно появились ветки или теги.")
+                run_git(["push", "--", url, f"{ref}:{new_ref}"], work, timeout=120)
+                published = run_git(["ls-remote", "--refs", "--", url, new_ref], work).stdout.strip()
+                if published != f"{tip}\t{new_ref}":
+                    raise AppError("Удалённый коммит не совпал с подготовленным.")
+            except AppError as exc:
+                raise AppError(f"Новый репозиторий создан, но запись не подтверждена. Проверь его перед повтором. {exc}") from exc
         return {
-            "message": f"Рисунок перезаписан. Коммитов: {total}.",
+            "message": f"Рисунок записан в чистый приватный репозиторий. Коммитов: {total}. График GitHub может обновиться не сразу.",
             "repo": target, "days": len(dates), "total": total,
         }
     finally:
@@ -401,7 +441,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         path = urlparse(self.path).path
         if path not in (
-            "/api/plan", "/api/publish", "/api/presets/save", "/api/presets/delete",
+            "/api/plan", "/api/publish-reset", "/api/presets/save", "/api/presets/delete",
         ):
             self.send_json({"ok": False, "error": "Неизвестный API-маршрут."}, 404)
             return
@@ -418,7 +458,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "ok": True, "year": year, "days": len(dates),
                     "commitsPerDay": count, "total": total, "dates": dates,
                 })
-            elif path == "/api/publish":
+            elif path == "/api/publish-reset":
                 self.send_json({"ok": True, **publish(payload)})
             elif path == "/api/presets/save":
                 self.send_json({"ok": True, "preset": save_preset(payload)})

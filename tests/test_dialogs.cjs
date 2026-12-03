@@ -12,7 +12,7 @@ const browser = process.env.BROWSER_PATH || [
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
 ].find(p => fs.existsSync(p));
 
-test("replacement and preset deletion require the in-app confirmation", {skip: !browser, timeout: 30000}, async () => {
+test("replacement and preset deletion require the in-app confirmation", {skip: !browser, timeout: 50000}, async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "art-dialog-test-"));
   const writes = [];
   const target = "example/private-art";
@@ -38,7 +38,7 @@ test("replacement and preset deletion require the in-app confirmation", {skip: !
   const exited = new Promise(resolve => child.once("exit", resolve));
   let ws;
   const waitFor = async predicate => {
-    for (let i=0; i<100; ++i) {
+    for (let i=0; i<250; ++i) {
       const result = await predicate();
       if (result) return result;
       await sleep(50);
@@ -74,22 +74,29 @@ test("replacement and preset deletion require the in-app confirmation", {skip: !
     await run("document.querySelector('.day:not(:disabled)').click(); document.querySelector('#publish').focus(); document.querySelector('#publish').click()");
     assert.equal(await run("document.querySelector('#actionDialog').open && document.activeElement.value"), "cancel");
     assert.match(await run("document.querySelector('#actionMessage').textContent"), /example\/private-art/);
+    assert.match(await run("document.querySelector('#actionMessage').textContent"), /будет удалён/);
     await cdp("Input.dispatchKeyEvent", {type:"keyDown", key:"Escape", code:"Escape", windowsVirtualKeyCode:27});
     await cdp("Input.dispatchKeyEvent", {type:"keyUp", key:"Escape", code:"Escape", windowsVirtualKeyCode:27});
-    await waitFor(() => run("!document.querySelector('#actionDialog').open && document.activeElement.id === 'publish'"));
+    await waitFor(() => run("!document.querySelector('#actionDialog').open && document.activeElement.id === 'publish' && !dialogPending"));
     assert.deepEqual(writes, []);
-    await run("document.querySelector('#publish').click(); document.querySelector('#actionConfirm').click()");
+    await run("document.querySelector('#publish').click()");
+    assert.equal(await run("document.querySelector('#actionDialog').open"), true);
+    await run("document.querySelector('#actionConfirm').click()");
     await waitFor(() => writes.length === 1);
-    assert.equal(writes[0][0], "/api/publish");
+    assert.equal(writes[0][0], "/api/publish-reset");
     assert.equal(writes[0][1].confirmRepo, target);
+    assert.equal(writes[0][1].confirmReset, true);
     assert.equal(writes[0][1].dates.length, 1);
     await run("document.querySelector('#deletePreset').click()");
     assert.match(await run("document.querySelector('#actionMessage').textContent"), /demo <b>/);
     assert.equal(await run("document.querySelector('#actionMessage b')"), null);
     await run("document.querySelector('#actionDialog [value=cancel]').click()");
+    await waitFor(() => run("dialogPending === false"));
     assert.equal(await run("document.querySelector('#actionDialog').open"), false);
     assert.equal(writes.length, 1);
-    await run("document.querySelector('#deletePreset').click(); document.querySelector('#actionConfirm').click()");
+    await run("document.querySelector('#deletePreset').click()");
+    assert.equal(await run("document.querySelector('#actionDialog').open"), true);
+    await run("document.querySelector('#actionConfirm').click()");
     await waitFor(() => writes.length === 2);
     assert.deepEqual(writes[1], ["/api/presets/delete", {name:"demo <b>"}]);
     assert.deepEqual(browserDialogs, []);
