@@ -1,0 +1,18 @@
+# Secrets and local configuration
+.env
+# Local working clone
+work-repo/
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+presets.json
+.env.*
+!.env.example
+*.portmanager.*.bak
+node_modules/
+*.pem
+*.key
+*.pfx
+*.p12

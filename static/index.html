@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GitHub Art Activity</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">LOCAL CONTRIBUTION ART EDITOR</p>
+        <h1>GitHub Art Activity</h1>
+        <p class="subtitle">Рисуй на скользящем календаре GitHub за последние 53 недели. Будущие и слишком старые даты отключены.</p>
+      </div>
+      <div class="status-wrap">
+        <span class="status-dot"></span>
+        <span id="status">Проверка подключения…</span>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">01 / CANVAS</p>
+          <h2 id="calendarTitle">Contributions</h2>
+        </div>
+        <div class="year-control" id="windowLabel">Последние 53 недели</div>
+      </div>
+
+      <div class="legend">
+        <span>Меньше</span>
+        <i class="level l0"></i><i class="level l1"></i><i class="level l2"></i><i class="level l3"></i><i class="level l4"></i>
+        <span>Больше</span>
+      </div>
+      <div class="calendar-scroll">
+        <div id="calendar" aria-label="Календарь для рисования"></div>
+      </div>
+      <div class="canvas-footer">
+        <span id="firstDate">—</span>
+        <span id="summary">0 дней выбрано</span>
+        <span id="lastDate">—</span>
+      </div>
+      <div class="tools">
+        <div class="tool-group">
+          <button class="tool active" data-tool="paint" type="button">Закрасить</button>
+          <button class="tool" data-tool="erase" type="button">Ластик</button>
+        </div>
+        <p class="hint">ЛКМ — рисовать · протягивание — несколько дней · ПКМ — стирать</p>
+        <button id="clear" class="button button-quiet" type="button">Очистить</button>
+      </div>
+    </section>
+
+    <section class="panel presets-panel">
+      <p class="eyebrow">PRESETS / REUSABLE ART</p>
+      <h2>Пресеты рисунка</h2>
+      <p class="body-copy">Сохраняется форма рисунка относительно сетки, а не конкретные даты. При загрузке форма переносится на актуальный календарь автоматически.</p>
+      <div class="preset-controls">
+        <input id="presetName" type="text" maxlength="50" placeholder="Название пресета, например Logo">
+        <button id="savePreset" class="button button-secondary" type="button">Сохранить рисунок</button>
+      </div>
+      <div class="preset-controls">
+        <select id="presetSelect" aria-label="Выбрать пресет">
+          <option value="">Нет сохранённых пресетов</option>
+        </select>
+        <button id="loadPreset" class="button button-secondary" type="button">Загрузить</button>
+        <button id="deletePreset" class="button button-quiet" type="button">Удалить пресет</button>
+      </div>
+      <p class="hint">Пресеты хранятся локально в файле presets.json. Сохраняй рисунок до публикации.</p>
+    </section>
+
+    <div class="lower-grid">
+      <section class="panel settings-panel">
+        <p class="eyebrow">02 / PLAN</p>
+        <h2>Параметры коммитов</h2>
+        <label class="field-label" for="count">Коммитов на выбранный день</label>
+        <input id="count" type="number" min="1" value="100">
+        <div class="stats">
+          <div class="stat"><span>Дней</span><strong id="daysStat">0</strong></div>
+          <div class="stat"><span>На день</span><strong id="perDayStat">100</strong></div>
+          <div class="stat"><span>Всего</span><strong id="totalStat">0</strong></div>
+        </div>
+        <button id="plan" class="button button-secondary" type="button">Проверить план</button>
+        <p class="hint">Общего лимита на число коммитов нет. Даты обрабатываются параллельными сериями.</p>
+      </section>
+
+      <section class="panel publish-panel">
+        <p class="eyebrow">03 / PUBLISH</p>
+        <h2>Репозиторий GitHub</h2>
+        <p class="body-copy">Приложение проверит репозиторий <code>GitHub-Art-Activity</code> в твоём аккаунте и создаст его, если он отсутствует.</p>
+        <button id="prepare" class="button button-secondary" type="button">Подготовить / создать репозиторий</button>
+        <button id="publish" class="button button-primary" type="button">Создать коммиты и отправить</button>
+        <button id="deleteRepo" class="button button-danger" type="button">Удалить репозиторий</button>
+        <button id="cleanProject" class="button button-quiet" type="button">Очистить локальную историю</button>
+        <p class="warning">Удаление репозитория необратимо: удаляются GitHub-репозиторий вместе с историей и локальная папка work-repo. Очистка локальной истории удаляет только рабочую копию; для нового пустого рисунка сначала удали репозиторий.</p>
+        <p class="hint">Для удаления и повторного создания токену может потребоваться Administration: Read and write и доступ ко всем репозиториям.</p>
+      </section>
+    </div>
+
+    <section class="panel result-panel">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">OUTPUT</p>
+          <h2>Результат</h2>
+        </div>
+      </div>
+      <pre id="result" class="result">Выбери дни на календаре, затем проверь план.</pre>
+      <details>
+        <summary>Выбранные даты</summary>
+        <p id="datesList" class="dates-list">Нет выбранных дат.</p>
+      </details>
+    </section>
+
+    <footer>Локальное приложение · токен хранится в .env · никогда не публикуй его</footer>
+  </main>
+</body>
+</html>
