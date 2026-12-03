@@ -82,6 +82,18 @@ async function refreshPresets(selectedName="") {
  return data.presets||{};
 }
 function result(msg,kind=""){const el=$("#result");el.textContent=msg;el.className="result "+kind}
+function confirmAction(title,message,action){
+ const dialog=$("#actionDialog");
+ if(dialog.open)return Promise.resolve(false);
+ $("#actionTitle").textContent=title;
+ $("#actionMessage").textContent=message;
+ $("#actionConfirm").textContent=action;
+ dialog.returnValue="";
+ return new Promise(resolve=>{
+  dialog.addEventListener("close",()=>resolve(dialog.returnValue==="confirm"),{once:true});
+  dialog.showModal();
+ });
+}
 let targetRepo = "", publishing = false;
 async function status(){
  targetRepo="";
@@ -101,11 +113,12 @@ $("#publish").addEventListener("click",async()=>{
  const dates=[...chosen].filter(d=>d>=earliest&&d<=today).sort(), count=Number($("#count").value), total=dates.length*count;
  if(!dates.length){result("Сначала закрась хотя бы один день.","error");return}
  if(!Number.isInteger(count)||count<1||total>40000){result("Нужно от 1 до 40 000 коммитов на весь рисунок.","error");return}
- if(!confirm(`Заменить прошлый рисунок в ${targetRepo}?
-В новой истории будет ${total.toLocaleString("ru-RU")} коммитов за ${dates.length} дней. Сам репозиторий не удаляется.`))return;
+ const repo=targetRepo;
+ if(!await confirmAction("Перезаписать рисунок?",`Репозиторий: ${repo}\nНовая история заменит прошлый рисунок: ${total.toLocaleString("ru-RU")} коммитов за ${dates.length} дней. Сам репозиторий не удаляется.`,"Перезаписать"))return;
+ if(publishing||targetRepo!==repo)return;
  publishing=true;$("#publish").disabled=true;result("Готовлю новый рисунок и проверяю рабочую ветку…");
  try{
-  const d=await api("/api/publish",{commitsPerDay:count,dates,confirmRepo:targetRepo});
+  const d=await api("/api/publish",{commitsPerDay:count,dates,confirmRepo:repo});
   result(`${d.message}\nРепозиторий: ${d.repo}`,"success");
  }catch(e){result(e.message,"error")}
  finally{publishing=false;$("#publish").disabled=!targetRepo}
@@ -129,7 +142,7 @@ $("#loadPreset").addEventListener("click",async()=>{
 });
 $("#deletePreset").addEventListener("click",async()=>{
  const name=$("#presetSelect").value;if(!name){result("Выбери пресет.","error");return}
- if(!confirm(`Удалить локальный пресет «${name}»?`))return;
+ if(!await confirmAction("Удалить пресет?",`Локальный пресет «${name}» будет удалён.`,"Удалить"))return;
  try{await api("/api/presets/delete",{name});await refreshPresets();result(`Пресет «${name}» удалён.` ,"success")}catch(e){result(e.message,"error")}
 });
 refreshPresets().catch(e=>result(`Не удалось загрузить пресеты: ${e.message}`,"error"));

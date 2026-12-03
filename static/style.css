@@ -105,3 +105,25 @@ footer { color: #6e7681; text-align: center; font-size: 11px; padding: 7px 0 20p
   .preset-controls, .preset-controls:nth-of-type(2) { grid-template-columns: 1fr; }
   .preset-controls .button { width: 100%; }
 }
+
+.action-dialog {
+  width: min(440px, calc(100% - 32px));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: clamp(16px, 4vw, 24px);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 16px 48px #0009;
+}
+.action-dialog::backdrop { background: #070a0fbb; }
+.action-dialog h2 { margin: 0 0 8px; }
+.action-dialog p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.action-dialog-buttons {
+  margin-top: 20px;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.action-dialog-buttons .button { margin: 0; width: auto; }
+.action-dialog-buttons .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

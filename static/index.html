@@ -111,5 +111,16 @@
 
     <footer>Локальное приложение · токен хранится в .env · никогда не публикуй его</footer>
   </main>
+
+  <dialog id="actionDialog" class="action-dialog" aria-labelledby="actionTitle" aria-describedby="actionMessage">
+    <form method="dialog">
+      <h2 id="actionTitle"></h2>
+      <p id="actionMessage"></p>
+      <div class="action-dialog-buttons">
+        <button class="button button-secondary" value="cancel" autofocus>Отмена</button>
+        <button id="actionConfirm" class="button button-danger" value="confirm"></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
