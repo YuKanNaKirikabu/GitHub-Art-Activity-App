@@ -51,12 +51,28 @@ function applyCell(el,mode){
   if(mode==="erase")chosen.delete(s);else chosen.add(s);
   el.classList.toggle("selected",chosen.has(s));updateStats();
 }
-function updateStats(){
-  const count=Math.max(1,Math.min(100,Number($("#count").value)||1));
+const MAX_PLAN_COMMITS=40000;
+let planRevision=0;
+function currentPlan(){
+  const raw=$("#count").value;
+  const count=Number(raw);
+  const validCount=raw!==""&&Number.isSafeInteger(count)&&count>=1;
   const today=localTodayISO(), earliest=addDays(utcDate(today),-364).toISOString().slice(0,10);
   const dates=[...chosen].filter(d=>d>=earliest&&d<=today).sort();
+  return {count,validCount,dates,total:validCount?dates.length*count:null};
+}
+function planError(plan){
+  if(!plan.dates.length)return "Сначала закрась хотя бы один день.";
+  if(!plan.validCount)return "Введи целое число коммитов на день, не меньше 1.";
+  if(plan.total>MAX_PLAN_COMMITS)return "Лимит на одну перезапись: 40 000 коммитов.";
+  return "";
+}
+function updateStats(){
+  planRevision++;
+  if($("#result").dataset.source==="plan")result("");
+  const {count,validCount,dates,total}=currentPlan();
   $("#summary").textContent=`${dates.length} ${plural(dates.length,"день","дня","дней")} выбрано`;
-  $("#daysStat").textContent=dates.length;$("#perDayStat").textContent=count;$("#totalStat").textContent=(dates.length*count).toLocaleString("ru-RU");
+  $("#daysStat").textContent=dates.length;$("#perDayStat").textContent=validCount?count:"—";$("#totalStat").textContent=validCount?total.toLocaleString("ru-RU"):"—";
   $("#datesList").textContent=dates.length?dates.join(" · "):"Нет выбранных дат.";
 }
 function plural(n,a,b,c){n=Math.abs(n)%100;const n1=n%10;return n>10&&n<20?c:n1>1&&n1<5?b:n1===1?a:c}
@@ -81,7 +97,7 @@ async function refreshPresets(selectedName="") {
  $("#loadPreset").disabled=!names.length;$("#deletePreset").disabled=!names.length;
  return data.presets||{};
 }
-function result(msg,kind=""){const el=$("#result");el.textContent=msg;el.className="result "+kind}
+function result(msg,kind="",source=""){const el=$("#result");el.textContent=msg;el.className="result "+kind;el.dataset.source=source}
 let dialogPending=false;
 function confirmAction(title,message,action){
  const dialog=$("#actionDialog");
@@ -108,13 +124,19 @@ async function status(){
  }catch(e){ $("#status").textContent="Не удалось проверить окружение"; }
  $("#publish").disabled=publishing||!targetRepo;
 }
-$("#plan").addEventListener("click",async()=>{try{const d=await api("/api/plan",{commitsPerDay:Number($("#count").value),dates:[...chosen]});result(`План проверен.\nПериод: последние 53 недели\nДней: ${d.days}\nКоммитов на день: ${d.commitsPerDay}\nВсего коммитов: ${d.total}\nДаты: ${d.dates.join(", ")||"—"}`,"success")}catch(e){result(e.message,"error")}});
+$("#plan").addEventListener("click",async()=>{
+ const plan=currentPlan(), revision=planRevision, problem=planError(plan);
+ if(problem){result(problem,"error","plan");return}
+ try{
+  const d=await api("/api/plan",{commitsPerDay:plan.count,dates:plan.dates});
+  if(revision===planRevision)result(`План проверен.\nДней: ${d.days}\nКоммитов на день: ${d.commitsPerDay}\nВсего коммитов: ${d.total}\nДаты: ${d.dates.join(", ")}`,"success","plan");
+ }catch(e){if(revision===planRevision)result(e.message,"error","plan")}
+});
 $("#publish").addEventListener("click",async()=>{
  if(!targetRepo||publishing)return;
- const today=localTodayISO(), earliest=addDays(utcDate(today),-364).toISOString().slice(0,10);
- const dates=[...chosen].filter(d=>d>=earliest&&d<=today).sort(), count=Number($("#count").value), total=dates.length*count;
- if(!dates.length){result("Сначала закрась хотя бы один день.","error");return}
- if(!Number.isInteger(count)||count<1||total>40000){result("Нужно от 1 до 40 000 коммитов на весь рисунок.","error");return}
+ const plan=currentPlan(), problem=planError(plan);
+ if(problem){result(problem,"error","plan");return}
+ const {dates,count,total}=plan;
  const repo=targetRepo;
  if(!await confirmAction("Перезаписать рисунок?",`Репозиторий: ${repo}\nСтарый репозиторий рисунка будет удалён вместе с его ветками, настройками и данными GitHub. Затем приложение создаст чистый приватный репозиторий и запишет ${total.toLocaleString("ru-RU")} коммитов за ${dates.length} дней.`,"Удалить и записать"))return;
  if(publishing||targetRepo!==repo)return;

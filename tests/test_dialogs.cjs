@@ -99,6 +99,15 @@ test("replacement and preset deletion require the in-app confirmation", {skip: !
     await run("document.querySelector('#actionConfirm').click()");
     await waitFor(() => writes.length === 2);
     assert.deepEqual(writes[1], ["/api/presets/delete", {name:"demo <b>"}]);
+    await run(`[...document.querySelectorAll('.day:not(:disabled)')].slice(0,144).forEach(el => chosen.add(el.dataset.date));
+      document.querySelector('#count').value = '300'; document.querySelector('#count').dispatchEvent(new Event('input'));
+      document.querySelector('#plan').click()`);
+    assert.match(await run("document.querySelector('#result').textContent"), /40 000/);
+    assert.equal(writes.length, 2);
+    await run(`document.querySelector('#count').value = '110'; document.querySelector('#count').dispatchEvent(new Event('input'))`);
+    assert.equal(await run("document.querySelector('#perDayStat').textContent"), "110");
+    assert.equal((await run("document.querySelector('#totalStat').textContent")).replace(/\s/g, ""), "15840");
+    assert.equal(await run("document.querySelector('#result').textContent"), "");
     assert.deepEqual(browserDialogs, []);
   } finally {
     ws?.close();
