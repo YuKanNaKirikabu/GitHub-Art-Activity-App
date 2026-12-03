@@ -82,27 +82,33 @@ async function refreshPresets(selectedName="") {
  return data.presets||{};
 }
 function result(msg,kind=""){const el=$("#result");el.textContent=msg;el.className="result "+kind}
+let targetRepo = "", publishing = false;
 async function status(){
+ targetRepo="";
  try{
   const s=await api("/api/status");
   if(!s.git) $("#status").textContent="Git не найден в PATH";
   else if(!s.tokenConfigured) $("#status").textContent="Добавь токен в .env и перезапусти приложение";
   else if(!s.authenticated) $("#status").textContent=`Ошибка токена: ${s.error||"проверь .env"}`;
-  else $("#status").textContent=`GitHub: @${s.account}`;
-  $("#prepare").disabled=!s.git||!s.authenticated;
-  $("#deleteRepo").disabled=!s.git||!s.authenticated;
-  $("#cleanProject").disabled=!s.git||!s.authenticated;
- }catch(e){$("#status").textContent="Не удалось проверить окружение";$("#prepare").disabled=true;$("#deleteRepo").disabled=true;$("#cleanProject").disabled=true}
+  else { $("#status").textContent=`GitHub: @${s.account}`; targetRepo=s.target||""; }
+ }catch(e){ $("#status").textContent="Не удалось проверить окружение"; }
+ $("#publish").disabled=publishing||!targetRepo;
 }
-$("#prepare").addEventListener("click",async()=>{result("Проверяю/подготавливаю репозиторий…");$("#prepare").disabled=true;try{const d=await api("/api/prepare");result(`${d.created?"Репозиторий создан":"Репозиторий найден"}: ${d.repo}\nРабочая копия: ${d.path}`,"success");await status()}catch(e){result(e.message,"error")}finally{$("#prepare").disabled=false}});
 $("#plan").addEventListener("click",async()=>{try{const d=await api("/api/plan",{commitsPerDay:Number($("#count").value),dates:[...chosen]});result(`План проверен.\nПериод: последние 53 недели\nДней: ${d.days}\nКоммитов на день: ${d.commitsPerDay}\nВсего коммитов: ${d.total}\nДаты: ${d.dates.join(", ")||"—"}`,"success")}catch(e){result(e.message,"error")}});
 $("#publish").addEventListener("click",async()=>{
+ if(!targetRepo||publishing)return;
  const today=localTodayISO(), earliest=addDays(utcDate(today),-364).toISOString().slice(0,10);
  const dates=[...chosen].filter(d=>d>=earliest&&d<=today).sort(), count=Number($("#count").value), total=dates.length*count;
  if(!dates.length){result("Сначала закрась хотя бы один день.","error");return}
- if(!confirm(`Будет создано ${total.toLocaleString("ru-RU")} коммитов за ${dates.length} дней в репозитории GitHub-Art-Activity.\nДни будут чередоваться: ${dates.map(d=>`${d}1`).join(" → ")} …\n\nПродолжить?`))return;
- $("#publish").disabled=true;$("#prepare").disabled=true;$("#cleanProject").disabled=true;result("Публикация выполняется. Не закрывай окно сервера…");
- try{const d=await api("/api/publish",{commitsPerDay:count,dates});result(`${d.message}\nРепозиторий: ${d.repo}`,"success");await status()}catch(e){result(e.message,"error")}finally{$("#publish").disabled=false;$("#prepare").disabled=false;$("#cleanProject").disabled=false}
+ if(!Number.isInteger(count)||count<1||total>40000){result("Нужно от 1 до 40 000 коммитов на весь рисунок.","error");return}
+ if(!confirm(`Заменить прошлый рисунок в ${targetRepo}?
+В новой истории будет ${total.toLocaleString("ru-RU")} коммитов за ${dates.length} дней. Сам репозиторий не удаляется.`))return;
+ publishing=true;$("#publish").disabled=true;result("Готовлю новый рисунок и проверяю рабочую ветку…");
+ try{
+  const d=await api("/api/publish",{commitsPerDay:count,dates,confirmRepo:targetRepo});
+  result(`${d.message}\nРепозиторий: ${d.repo}`,"success");
+ }catch(e){result(e.message,"error")}
+ finally{publishing=false;$("#publish").disabled=!targetRepo}
 });
 $("#savePreset").addEventListener("click",async()=>{
  const name=$("#presetName").value.trim();
@@ -125,18 +131,6 @@ $("#deletePreset").addEventListener("click",async()=>{
  const name=$("#presetSelect").value;if(!name){result("Выбери пресет.","error");return}
  if(!confirm(`Удалить локальный пресет «${name}»?`))return;
  try{await api("/api/presets/delete",{name});await refreshPresets();result(`Пресет «${name}» удалён.` ,"success")}catch(e){result(e.message,"error")}
-});
-$("#deleteRepo").addEventListener("click",async()=>{
- const typed=prompt("Это удалит GitHub-репозиторий вместе со всей историей коммитов и локальную папку work-repo. Для подтверждения введи точное имя: GitHub-Art-Activity");
- if(typed!=="GitHub-Art-Activity"){if(typed!==null)result("Имя не совпало. Удаление отменено.","error");return}
- if(!confirm("Последнее подтверждение: удалить репозиторий без возможности восстановления?"))return;
- $("#deleteRepo").disabled=true;$("#cleanProject").disabled=true;$("#prepare").disabled=true;$("#publish").disabled=true;result("Удаляю репозиторий GitHub и локальную рабочую копию…");
- try{const d=await api("/api/repo/delete",{});result(`Удаление завершено: ${d.repo}.\nТеперь нажми «Подготовить / создать репозиторий», чтобы создать пустой репозиторий заново.`,"success");await status()}catch(e){result(e.message,"error");await status() }finally{$("#deleteRepo").disabled=false;$("#cleanProject").disabled=false;$("#publish").disabled=false;$("#prepare").disabled=false}
-});
-$("#cleanProject").addEventListener("click",async()=>{
- if(!confirm("Удалить локальную папку work-repo вместе со всей её историей коммитов? GitHub-репозиторий останется без изменений."))return;
- $("#cleanProject").disabled=true;$("#prepare").disabled=true;$("#publish").disabled=true;result("Очищаю локальную рабочую копию…");
- try{await api("/api/project/clean",{});result("Локальная история удалена. Для продолжения нажми «Подготовить / создать репозиторий».","success");await status()}catch(e){result(e.message,"error");await status()}finally{$("#cleanProject").disabled=false;$("#prepare").disabled=false;$("#publish").disabled=false}
 });
 refreshPresets().catch(e=>result(`Не удалось загрузить пресеты: ${e.message}`,"error"));
 render();status();

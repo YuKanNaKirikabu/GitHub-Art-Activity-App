@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -14,12 +16,12 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
-WORK = ROOT / "work-repo"
 REPO_NAME = "GitHub-Art-Activity"
 HOST = "127.0.0.1"
 PORT = 8765
 PRESETS_PATH = ROOT / "presets.json"
-GENERATED_WORK_FILES = {".git", "activity-log.txt", "commit-counter.txt"}
+GENERATED_FILES = {"activity-log.txt", "commit-counter.txt"}
+MAX_COMMITS = 40_000
 publish_lock = threading.Lock()
 
 
@@ -44,22 +46,29 @@ class AppError(Exception):
     pass
 
 
-def run_git(args, cwd=None, env=None, check=True):
+def git_env():
+    env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        env.pop(key, None)
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
+    return env
+
+
+def run_git(args, cwd=None, check=True, timeout=30):
     if not shutil.which("git"):
         raise AppError("Git не найден. Установи Git for Windows.")
-    result = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd or ROOT),
-        env=env,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if check and result.returncode != 0:
-        message = (result.stderr or result.stdout or "Команда Git завершилась с ошибкой").strip()
-        raise AppError(message)
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.hooksPath=" + os.devnull, *args],
+            cwd=str(cwd or ROOT), env=git_env(), stdin=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", capture_output=True,
+            timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AppError("Git не ответил вовремя. Повтори попытку после проверки подключения.") from exc
+    if check and result.returncode:
+        raise AppError(f"Git не выполнил {args[0]}. Проверь доступ к рабочему репозиторию и Git Credential Manager.")
     return result
 
 
@@ -117,77 +126,64 @@ def repo_url(login):
     return f"https://github.com/{login}/{REPO_NAME}.git"
 
 
-def local_repo_ready():
-    return is_valid_local_repo()
+def require_art_repo(repo, user):
+    login = user["login"]
+    owner = repo.get("owner") or {}
+    if (repo.get("full_name", "").casefold() != f"{login}/{REPO_NAME}".casefold()
+            or owner.get("id") != user.get("id") or not user.get("id")
+            or repo.get("private") is not True or repo.get("fork") is not False
+            or repo.get("archived") or repo.get("disabled")):
+        raise AppError("Перезапись разрешена только в собственном приватном репозитории рисунка.")
+    permissions = repo.get("permissions") or {}
+    if permissions.get("push") is not True:
+        raise AppError("Нет права записи в рабочий репозиторий.")
 
 
-def is_valid_local_repo():
-    return (
-        (WORK / ".git").is_dir()
-        and run_git(["rev-parse", "--git-dir"], WORK, check=False).returncode == 0
-    )
-
-
-def is_safe_stale_work_dir():
-    if not WORK.is_dir():
-        return False
-    return {entry.name for entry in WORK.iterdir()} <= GENERATED_WORK_FILES
-
-
-def ensure_repo():
-    user = github_user()
+def open_art_repo(user):
     login = user["login"]
     status, repo = github_request("GET", repo_api_path(login))
-    created = False
     if status == 404:
-        _, repo = github_request("POST", "/user/repos", {
+        status, repo = github_request("POST", "/user/repos", {
             "name": REPO_NAME,
             "description": "Generated contribution-calendar artwork",
             "private": True,
             "auto_init": False,
         })
-        created = True
+    if status not in (200, 201):
+        raise AppError("GitHub не подтвердил рабочий репозиторий.")
+    require_art_repo(repo, user)
+    return repo
 
-    expected_url = repo_url(login)
-    if WORK.exists():
-        if not is_valid_local_repo():
-            if not is_safe_stale_work_dir():
-                raise AppError(
-                    f"Папка {WORK} не является рабочим Git-репозиторием и содержит неизвестные файлы. "
-                    "Переименуй её вручную, чтобы не потерять данные."
-                )
-            shutil.rmtree(WORK)
-        else:
-            origin = run_git(["remote", "get-url", "origin"], WORK, check=False)
-            current_origin = origin.stdout.strip().rstrip("/").lower().removesuffix(".git")
-            expected_origin = expected_url.lower().removesuffix(".git")
-            if origin.returncode != 0 or current_origin != expected_origin:
-                if origin.returncode != 0 and is_safe_stale_work_dir():
-                    shutil.rmtree(WORK)
-                else:
-                    raise AppError(
-                        f"Папка work-repo привязана к другому origin: {origin.stdout.strip() or '(не задан)'}.\n"
-                        "Чтобы не затронуть чужой репозиторий, автоматическая замена отменена."
-                    )
-    if not WORK.exists():
-        clone = subprocess.run(
-            ["git", "clone", expected_url, str(WORK)],
-            cwd=str(ROOT),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if clone.returncode != 0:
-            raise AppError(
-                "Не удалось клонировать репозиторий через Git.\n"
-                "Если GitHub создал репозиторий только что, подожди несколько секунд и повтори.\n"
-                "Если запросит вход, настрой Git Credential Manager для GitHub.\n\n"
-                + (clone.stderr or clone.stdout).strip()
-            )
-    return {"created": created, "repo": f"{login}/{REPO_NAME}", "path": str(WORK), "account": login}
 
+def inspect_art_history(work, url, branch):
+    ref = f"refs/heads/{branch}"
+    if run_git(["check-ref-format", ref], work, check=False).returncode:
+        raise AppError("Не удалось подтвердить ветку рисунка.")
+    lines = run_git(["ls-remote", "--refs", "--", url], work).stdout.splitlines()
+    if not lines:
+        return ""
+    if len(lines) != 1:
+        raise AppError("В репозитории есть дополнительные ветки или теги. Перезапись отменена.")
+    before, _, remote_ref = lines[0].partition("\t")
+    if remote_ref != ref or not re.fullmatch(r"[a-f0-9]{40}", before):
+        raise AppError("В репозитории есть неизвестная история. Перезапись отменена.")
+    run_git(["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", url, ref], work)
+    if run_git(["rev-parse", "FETCH_HEAD"], work).stdout.strip() != before:
+        raise AppError("Ветка изменилась во время проверки. Повтори попытку.")
+    entries = run_git(["ls-tree", "-r", "-z", before], work).stdout.split("\0")
+    actual = set()
+    for entry in filter(None, entries):
+        meta, _, path = entry.partition("\t")
+        if not meta.startswith("100644 blob "):
+            raise AppError("В рабочей ветке найдены неожиданные файлы. Ничего не изменено.")
+        actual.add(path)
+    if actual != GENERATED_FILES:
+        raise AppError("В рабочей ветке найдены посторонние файлы. Ничего не изменено.")
+    counter = run_git(["show", f"{before}:commit-counter.txt"], work).stdout.strip()
+    log = run_git(["show", f"{before}:activity-log.txt"], work).stdout
+    if not counter.isascii() or not counter.isdigit() or not log.startswith("GitHub Art Activity log\n"):
+        raise AppError("Содержимое не похоже на результат GitHub Art Activity. Ничего не изменено.")
+    return before
 
 
 def load_presets():
@@ -220,57 +216,6 @@ def save_preset(payload):
     presets[name] = {"cells": clean_cells, "commitsPerDay": commits_per_day}
     PRESETS_PATH.write_text(json.dumps(presets, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"name": name, "cells": clean_cells, "commitsPerDay": commits_per_day}
-
-
-def delete_repo():
-    if not publish_lock.acquire(blocking=False):
-        raise AppError("Нельзя удалять репозиторий, пока выполняется публикация.")
-    try:
-        user = github_user()
-        login = user["login"]
-        expected_url = repo_url(login).lower().removesuffix(".git")
-        if WORK.exists():
-            if is_valid_local_repo():
-                origin = run_git(["remote", "get-url", "origin"], WORK, check=False)
-                current_origin = origin.stdout.strip().lower().removesuffix(".git")
-                if origin.returncode != 0 or current_origin != expected_url:
-                    if not (origin.returncode != 0 and is_safe_stale_work_dir()):
-                        raise AppError(f"Локальная папка work-repo привязана к другому репозиторию ({current_origin or 'origin не задан'}). Удаление отменено.")
-            elif not is_safe_stale_work_dir():
-                raise AppError(f"Папка {WORK} не является рабочим Git-репозиторием и содержит неизвестные файлы. Она не удалена.")
-        status, _ = github_request("GET", repo_api_path(login))
-        if status != 404:
-            github_request("DELETE", repo_api_path(login))
-        if WORK.exists():
-            shutil.rmtree(WORK)
-        return {"repo": f"{login}/{REPO_NAME}", "deletedRemote": status != 404, "deletedLocal": True}
-    finally:
-        publish_lock.release()
-
-
-def clean_local_project():
-    if not publish_lock.acquire(blocking=False):
-        raise AppError("Нельзя очищать проект, пока выполняется публикация.")
-    try:
-        user = github_user()
-        login = user["login"]
-        expected_url = repo_url(login).lower().removesuffix(".git")
-        if WORK.exists():
-            if is_valid_local_repo():
-                origin = run_git(["remote", "get-url", "origin"], WORK, check=False)
-                current_origin = origin.stdout.strip().lower().removesuffix(".git")
-                if origin.returncode != 0 or current_origin != expected_url:
-                    if not (origin.returncode != 0 and is_safe_stale_work_dir()):
-                        raise AppError(
-                            f"Локальная папка work-repo привязана к другому репозиторию "
-                            f"({current_origin or 'origin не задан'}). Очистка отменена."
-                        )
-            elif not is_safe_stale_work_dir():
-                raise AppError(f"Папка {WORK} не является рабочим Git-репозиторием и содержит неизвестные файлы. Она не удалена.")
-            shutil.rmtree(WORK)
-        return {"path": str(WORK), "deletedLocal": True}
-    finally:
-        publish_lock.release()
 
 
 def git_identity():
@@ -312,116 +257,85 @@ def validate_plan(payload):
             raise AppError(f"Дата {date} находится за пределами текущего 365-дневного календаря.")
 
     total = len(dates) * count
+    if total > MAX_COMMITS:
+        raise AppError(f"За одну перезапись можно создать не больше {MAX_COMMITS} коммитов.")
     return today.year, count, dates, total
 
 
-def fast_import_commits(branch, name, email, dates, count, log_content, old_count):
+def fast_import_art(work, branch, name, email, dates, count):
     ref = f"refs/heads/{branch}"
-    import_ref = "refs/heads/github-art-import"
-    has_parent = run_git(["rev-parse", "--verify", ref], WORK, check=False).returncode == 0
-    run_git(["update-ref", "-d", import_ref], WORK, check=False)
-    process = subprocess.Popen(
-        ["git", "fast-import", "--quiet"],
-        cwd=str(WORK),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    current_count = old_count
-    log_lines = [log_content]
-    mark = 0
-    total_commits = len(dates) * count
+    if any(c in value for value in (name, email) for c in "\r\n<>\0"):
+        raise AppError("Имя или email в Git содержат недопустимые символы.")
+    # An isolated Git repository keeps the new graph independent of the old one.
+    total = len(dates) * count
+    with tempfile.TemporaryFile() as instructions:
+        def line(value):
+            instructions.write(value.encode("utf-8") + b"\n")
 
-    def write_data(stream, value):
-        data = value.encode("utf-8")
-        stream.write(f"data {len(data)}\n".encode("ascii"))
-        stream.write(data)
-        stream.write(b"\n")
+        def data(value):
+            raw = value.encode("utf-8")
+            line(f"data {len(raw)}")
+            instructions.write(raw + b"\n")
 
-    try:
-        for index in range(count):
+        sequence = 0
+        log = ["GitHub Art Activity log\n"]
+        for _ in range(count):
             for date in dates:
-                current_count += 1
-                log_lines.append(f"{current_count}\t{date}\n")
-                mark += 1
-                timestamp = int(
-                    datetime.strptime(date, "%Y-%m-%d")
-                    .replace(tzinfo=timezone.utc)
-                    .timestamp()
-                )
-                stream = process.stdin
-                stream.write(f"commit {import_ref}\nmark :{mark}\n".encode("ascii"))
-                stream.write(f"author {name} <{email}> {timestamp} +0000\n".encode("utf-8"))
-                stream.write(f"committer {name} <{email}> {timestamp} +0000\n".encode("utf-8"))
-                write_data(stream, f"Update activity art ({date}) #{current_count}")
-                if mark == 1 and has_parent:
-                    stream.write(f"from {ref}\n".encode("ascii"))
-                elif mark > 1:
-                    stream.write(f"from :{mark - 1}\n".encode("ascii"))
-                stream.write(b"M 100644 inline commit-counter.txt\n")
-                write_data(stream, f"{current_count}\n")
-                if mark == total_commits:
-                    stream.write(b"M 100644 inline activity-log.txt\n")
-                    write_data(stream, "".join(log_lines))
-        process.stdin.close()
-        process.stdin = None
-        stderr = process.stderr.read().decode("utf-8", errors="replace")
-        return_code = process.wait()
-    except (BrokenPipeError, OSError):
-        if process.stdin is not None:
-            process.stdin.close()
-        process.kill()
-        stderr = process.stderr.read().decode("utf-8", errors="replace")
-        process.wait()
-        raise AppError(f"Не удалось быстро создать историю Git.\n{stderr.strip()}")
-    if return_code != 0:
-        raise AppError(f"Не удалось быстро создать историю Git.\n{stderr.strip()}")
-    run_git(["update-ref", ref, import_ref], WORK)
-    run_git(["update-ref", "-d", import_ref], WORK, check=False)
-    run_git(["reset", "--hard", ref], WORK)
-    return current_count
+                sequence += 1
+                stamp = int(datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+                log.append(f"{sequence}\t{date}\n")
+                line(f"commit {ref}")
+                line(f"mark :{sequence}")
+                line(f"author {name} <{email}> {stamp} +0000")
+                line(f"committer {name} <{email}> {stamp} +0000")
+                data(f"Update activity art ({date}) #{sequence}")
+                if sequence > 1:
+                    line(f"from :{sequence - 1}")
+                line("M 100644 inline commit-counter.txt")
+                data(f"{sequence}\n")
+                if sequence == total:
+                    line("M 100644 inline activity-log.txt")
+                    data("".join(log))
+        instructions.seek(0)
+        try:
+            result = subprocess.run(
+                ["git", "-c", "core.hooksPath=" + os.devnull, "fast-import", "--quiet"],
+                cwd=work, env=git_env(), stdin=instructions, capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=120,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise AppError("Не удалось подготовить новую историю вовремя. Старая не изменена.") from exc
+        if result.returncode:
+            raise AppError("Не удалось подготовить новую историю. Старая не изменена.")
 
 
 def publish(payload):
     if not publish_lock.acquire(blocking=False):
-        raise AppError("Публикация уже выполняется.")
+        raise AppError("Перезапись уже выполняется.")
     try:
-        year, count, dates, total = validate_plan(payload)
-        ensure_repo()
-
-        branch = run_git(["branch", "--show-current"], WORK, check=False).stdout.strip()
-        if not branch:
-            branch = "main"
-            run_git(["checkout", "-b", branch], WORK)
-
-        log_path = WORK / "activity-log.txt"
-        counter_path = WORK / "commit-counter.txt"
-        if not log_path.exists():
-            log_path.write_text("GitHub Art Activity log\n", encoding="utf-8")
-        if not counter_path.exists():
-            counter_path.write_text("0\n", encoding="utf-8")
-
-        old_count = int(counter_path.read_text(encoding="utf-8").strip() or "0")
-        log_content = log_path.read_text(encoding="utf-8")
-        if not log_content.endswith("\n"):
-            log_content += "\n"
+        _, count, dates, total = validate_plan(payload)
         name, email = git_identity()
-        fast_import_commits(branch, name, email, dates, count, log_content, old_count)
-        done = total
-
-        push = run_git(["push", "-u", "origin", branch], WORK, check=False)
-        if push.returncode != 0:
-            raise AppError(
-                "Коммиты созданы локально, но отправка на GitHub не удалась.\n"
-                "Проверь Git Credential Manager и доступ к репозиторию.\n\n"
-                + (push.stderr or push.stdout).strip()
-            )
         user = github_user()
+        login = user["login"]
+        target = f"{login}/{REPO_NAME}"
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login) or payload.get("confirmRepo") != target:
+            raise AppError("Подтверди имя рабочего репозитория в интерфейсе.")
+        repo = open_art_repo(user)
+        branch = repo.get("default_branch") or "main"
+        url = repo_url(login)
+        ref = f"refs/heads/{branch}"
+        # Files and logs from the legacy work-repo folder are left alone.
+        with tempfile.TemporaryDirectory(prefix="github-art-") as work:
+            run_git(["init", "--quiet", "--template="], work)
+            before = inspect_art_history(work, url, branch)
+            fast_import_art(work, branch, name, email, dates, count)
+            # Push only the checked branch and only if nobody else changed it.
+            # An empty expected value means the branch must not exist yet.
+            run_git(["push", f"--force-with-lease={ref}:{before}", "--", url, f"{ref}:{ref}"],
+                    work, timeout=120)
         return {
-            "message": f"Отправлено коммитов: {done}.",
-            "repo": f"{user['login']}/{REPO_NAME}",
-            "days": len(dates),
-            "total": total,
+            "message": f"Рисунок перезаписан. Коммитов: {total}.",
+            "repo": target, "days": len(dates), "total": total,
         }
     finally:
         publish_lock.release()
@@ -463,15 +377,9 @@ class Handler(SimpleHTTPRequestHandler):
                 "authenticated": authenticated,
                 "tokenConfigured": token_set,
                 "account": account,
-                "repoReady": local_repo_ready(),
+                "target": f"{account}/{REPO_NAME}" if account else None,
                 "error": error,
             })
-            return
-        if path == "/api/prepare":
-            try:
-                self.send_json({"ok": True, **ensure_repo()})
-            except Exception as e:
-                self.send_json({"ok": False, "error": str(e)}, 400)
             return
         if path == "/api/presets":
             try:
@@ -484,10 +392,16 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        port = self.server.server_address[1]
+        host = self.headers.get("Host", "")
+        if (host not in {f"127.0.0.1:{port}", f"localhost:{port}"}
+                or self.headers.get("Origin") != f"http://{host}"
+                or self.headers.get_content_type() != "application/json"):
+            self.send_json({"ok": False, "error": "Запрос разрешён только из локальной вкладки приложения."}, 403)
+            return
         path = urlparse(self.path).path
         if path not in (
             "/api/plan", "/api/publish", "/api/presets/save", "/api/presets/delete",
-            "/api/repo/delete", "/api/project/clean",
         ):
             self.send_json({"ok": False, "error": "Неизвестный API-маршрут."}, 404)
             return
@@ -496,6 +410,8 @@ class Handler(SimpleHTTPRequestHandler):
             if length > 1_000_000:
                 raise AppError("Слишком большой запрос.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise AppError("Некорректный формат запроса.")
             if path == "/api/plan":
                 year, count, dates, total = validate_plan(payload)
                 self.send_json({
@@ -514,10 +430,6 @@ class Handler(SimpleHTTPRequestHandler):
                 del presets[name]
                 PRESETS_PATH.write_text(json.dumps(presets, ensure_ascii=False, indent=2), encoding="utf-8")
                 self.send_json({"ok": True, "name": name})
-            elif path == "/api/repo/delete":
-                self.send_json({"ok": True, **delete_repo()})
-            elif path == "/api/project/clean":
-                self.send_json({"ok": True, **clean_local_project()})
         except Exception as e:
             self.send_json({"ok": False, "error": str(e)}, 400)
 
